@@ -72,9 +72,9 @@ pub use self::ddl::{
     ColumnOptionDef, ColumnOptions, ColumnPolicy, ColumnPolicyProperty, ConstraintCharacteristics,
     CreateCollation, CreateCollationDefinition, CreateConnector, CreateDomain, CreateExtension,
     CreateFunction, CreateIndex, CreateOperator, CreateOperatorClass, CreateOperatorFamily,
-    CreatePolicy, CreatePolicyCommand, CreatePolicyType, CreateStatistics, CreateTable,
-    CreateTrigger, CreateView, Deduplicate, DeferrableInitial, DistStyle, DropBehavior,
-    DropExtension, DropFunction, DropOperator, DropOperatorClass, DropOperatorFamily,
+    CreatePolicy, CreatePolicyCommand, CreatePolicyType, CreatePostgresProcedure, CreateStatistics,
+    CreateTable, CreateTrigger, CreateView, Deduplicate, DeferrableInitial, DistStyle, DoBlock,
+    DropBehavior, DropExtension, DropFunction, DropOperator, DropOperatorClass, DropOperatorFamily,
     DropOperatorSignature, DropPolicy, DropTrigger, ForValues, FunctionReturnType, GeneratedAs,
     GeneratedExpressionMode, IdentityParameters, IdentityProperty, IdentityPropertyFormatKind,
     IdentityPropertyKind, IdentityPropertyOrder, IndexColumn, IndexOption, IndexType,
@@ -3847,6 +3847,16 @@ pub enum Statement {
     /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createstatistics.html)
     CreateStatistics(CreateStatistics),
     /// ```sql
+    /// CREATE [ OR REPLACE ] PROCEDURE name ( [ args ] ) LANGUAGE lang_name AS 'definition'
+    /// ```
+    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createprocedure.html)
+    CreatePostgresProcedure(CreatePostgresProcedure),
+    /// ```sql
+    /// DO [ LANGUAGE lang_name ] code
+    /// ```
+    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-do.html)
+    Do(DoBlock),
+    /// ```sql
     /// ALTER STATISTICS
     /// ```
     /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alterstatistics.html)
@@ -5678,6 +5688,8 @@ impl fmt::Display for Statement {
             ),
             Statement::AlterSequence(alter_sequence) => write!(f, "{alter_sequence}"),
             Statement::CreateStatistics(create_statistics) => write!(f, "{create_statistics}"),
+            Statement::CreatePostgresProcedure(create_procedure) => write!(f, "{create_procedure}"),
+            Statement::Do(do_block) => write!(f, "{do_block}"),
             Statement::AlterStatistics(alter_statistics) => write!(f, "{alter_statistics}"),
             Statement::AlterCollation(alter_collation) => write!(f, "{alter_collation}"),
             Statement::AlterOperator(alter_operator) => write!(f, "{alter_operator}"),

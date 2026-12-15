@@ -10061,3 +10061,119 @@ fn dsql_supported_alter_sequence() {
         assert!(pg().parse_sql_statements(sql).is_err(), "{sql}");
     }
 }
+
+#[test]
+fn parse_create_postgres_procedure() {
+    for sql in [
+        "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$",
+        "CREATE OR REPLACE PROCEDURE s.p(IN a INTEGER, INOUT b TEXT = 'x') LANGUAGE plpgsql AS $$ BEGIN INSERT INTO t VALUES (a); COMMIT; END $$",
+        "CREATE PROCEDURE p() LANGUAGE sql AS 'INSERT INTO t VALUES (1)'",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql SECURITY DEFINER SET search_path = app AS $$ BEGIN NULL; END $$",
+        "CREATE PROCEDURE p() LANGUAGE c AS 'lib', 'p'",
+        "CREATE PROCEDURE p(language TEXT) LANGUAGE plperl AS $$ return; $$",
+    ] {
+        pg_and_generic().verified_stmt(sql);
+    }
+
+    pg_and_generic().one_statement_parses_to(
+        "CREATE PROCEDURE p() AS $$ BEGIN NULL; END $$ LANGUAGE plpgsql",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$",
+    );
+
+    match pg().verified_stmt(
+        "CREATE OR REPLACE PROCEDURE p(a INTEGER) LANGUAGE plpgsql AS $$ BEGIN NULL; END $$",
+    ) {
+        Statement::CreatePostgresProcedure(CreatePostgresProcedure {
+            or_replace,
+            name,
+            args,
+            language,
+            security,
+            set_params,
+            body,
+            link_symbol,
+        }) => {
+            assert!(or_replace);
+            assert_eq!(name, ObjectName::from(vec![Ident::new("p")]));
+            assert_eq!(args.len(), 1);
+            assert_eq!(language, Some(Ident::new("plpgsql")));
+            assert_eq!(security, None);
+            assert!(set_params.is_empty());
+            assert_eq!(
+                body,
+                Expr::Value(
+                    Value::DollarQuotedString(DollarQuotedString {
+                        value: " BEGIN NULL; END ".to_string(),
+                        tag: None,
+                    })
+                    .with_empty_span()
+                )
+            );
+            assert_eq!(link_symbol, None);
+        }
+        stmt => panic!("unexpected statement: {stmt:?}"),
+    }
+}
+
+#[test]
+fn parse_create_postgres_procedure_errors() {
+    for sql in [
+        "CREATE PROCEDURE p() LANGUAGE plpgsql",
+        "CREATE PROCEDURE p(a INTEGER LANGUAGE plpgsql AS $$ BEGIN NULL; END $$",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN NULL; END $$ GARBAGE",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql AS body",
+        "CREATE PROCEDURE p() LANGUAGE plpgsql LANGUAGE sql AS $$ $$",
+        "CREATE PROCEDURE p() AS $$ $$ AS $$ $$",
+    ] {
+        assert!(pg().parse_sql_statements(sql).is_err(), "{sql} parsed");
+    }
+}
+
+#[test]
+fn parse_create_procedure_begin_end_body_still_parses() {
+    pg_and_generic().verified_stmt("CREATE PROCEDURE p AS BEGIN SELECT 1; END");
+}
+
+#[test]
+fn parse_do() {
+    for sql in [
+        "DO $$ BEGIN NULL; END $$",
+        "DO LANGUAGE plpgsql $$ BEGIN NULL; END $$",
+        "DO $$ BEGIN PERFORM 1; END $$ LANGUAGE plpgsql",
+        "DO 'BEGIN NULL; END'",
+        "DO LANGUAGE plperl $$ return; $$",
+    ] {
+        pg_and_generic().verified_stmt(sql);
+    }
+
+    match pg().verified_stmt("DO $$ BEGIN NULL; END $$ LANGUAGE plpgsql") {
+        Statement::Do(DoBlock {
+            language,
+            language_after_code,
+            code,
+        }) => {
+            assert_eq!(language, Some(Ident::new("plpgsql")));
+            assert!(language_after_code);
+            assert_eq!(
+                code,
+                Expr::Value(
+                    Value::DollarQuotedString(DollarQuotedString {
+                        value: " BEGIN NULL; END ".to_string(),
+                        tag: None,
+                    })
+                    .with_empty_span()
+                )
+            );
+        }
+        stmt => panic!("unexpected statement: {stmt:?}"),
+    }
+
+    for sql in [
+        "DO",
+        "DO LANGUAGE plpgsql",
+        "DO body",
+        "DO LANGUAGE plpgsql $$ $$ LANGUAGE sql",
+    ] {
+        assert!(pg().parse_sql_statements(sql).is_err(), "{sql} parsed");
+    }
+}

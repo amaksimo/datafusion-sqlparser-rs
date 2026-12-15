@@ -6195,3 +6195,80 @@ impl fmt::Display for AlterSequence {
         }
     }
 }
+
+/// PostgreSQL `CREATE [ OR REPLACE ] PROCEDURE` with a string body.
+///
+/// <https://www.postgresql.org/docs/current/sql-createprocedure.html>
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+pub struct CreatePostgresProcedure {
+    /// `true` when `OR REPLACE` was present.
+    pub or_replace: bool,
+    /// Procedure name.
+    pub name: ObjectName,
+    /// Procedure arguments.
+    pub args: Vec<OperateFunctionArg>,
+    /// `LANGUAGE lang_name`.
+    pub language: Option<Ident>,
+    /// `SECURITY { DEFINER | INVOKER }`.
+    pub security: Option<FunctionSecurity>,
+    /// `SET configuration_parameter ...` clauses.
+    pub set_params: Vec<FunctionDefinitionSetParam>,
+    /// `AS 'definition'`, or the object file in `AS 'obj_file', 'link_symbol'`.
+    pub body: Expr,
+    /// The link symbol in `AS 'obj_file', 'link_symbol'`.
+    pub link_symbol: Option<Expr>,
+}
+
+impl fmt::Display for CreatePostgresProcedure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "CREATE {or_replace}PROCEDURE {name}({args})",
+            or_replace = if self.or_replace { "OR REPLACE " } else { "" },
+            name = self.name,
+            args = display_comma_separated(&self.args),
+        )?;
+        if let Some(language) = &self.language {
+            write!(f, " LANGUAGE {language}")?;
+        }
+        if let Some(security) = &self.security {
+            write!(f, " {security}")?;
+        }
+        for set_param in &self.set_params {
+            write!(f, " {set_param}")?;
+        }
+        write!(f, " AS {}", self.body)?;
+        if let Some(link_symbol) = &self.link_symbol {
+            write!(f, ", {link_symbol}")?;
+        }
+        Ok(())
+    }
+}
+
+/// PostgreSQL `DO [ LANGUAGE lang_name ] code`.
+///
+/// <https://www.postgresql.org/docs/current/sql-do.html>
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+pub struct DoBlock {
+    /// `LANGUAGE lang_name`, before or after the code.
+    pub language: Option<Ident>,
+    /// `true` when `LANGUAGE` follows the code.
+    pub language_after_code: bool,
+    /// The code to run, as a string literal.
+    pub code: Expr,
+}
+
+impl fmt::Display for DoBlock {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("DO")?;
+        match (&self.language, self.language_after_code) {
+            (Some(language), false) => write!(f, " LANGUAGE {language} {}", self.code),
+            (Some(language), true) => write!(f, " {} LANGUAGE {language}", self.code),
+            (None, _) => write!(f, " {}", self.code),
+        }
+    }
+}
