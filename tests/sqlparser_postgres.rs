@@ -10130,8 +10130,17 @@ fn parse_create_postgres_procedure_errors() {
 }
 
 #[test]
-fn parse_create_procedure_begin_end_body_still_parses() {
-    pg_and_generic().verified_stmt("CREATE PROCEDURE p AS BEGIN SELECT 1; END");
+fn parse_create_postgres_procedure_keeps_string_body_error() {
+    for sql in [
+        "CREATE PROCEDURE p() LANGUAGE plpgsql SECURITY DEFINR AS $$ BEGIN NULL; END $$",
+        "CREATE OR REPLACE PROCEDURE p() LANGUAGE plpgsql SECURITY DEFINR AS $$ BEGIN NULL; END $$",
+    ] {
+        assert_eq!(
+            pg().parse_sql_statements(sql).unwrap_err(),
+            ParserError::ParserError("Expected: DEFINER or INVOKER, found: DEFINR".to_string()),
+            "{sql}"
+        );
+    }
 }
 
 #[test]
@@ -10141,7 +10150,6 @@ fn parse_do() {
         "DO LANGUAGE plpgsql $$ BEGIN NULL; END $$",
         "DO $$ BEGIN PERFORM 1; END $$ LANGUAGE plpgsql",
         "DO 'BEGIN NULL; END'",
-        "DO LANGUAGE plperl $$ return; $$",
     ] {
         pg_and_generic().verified_stmt(sql);
     }

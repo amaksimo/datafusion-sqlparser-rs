@@ -5252,10 +5252,19 @@ impl<'a> Parser<'a> {
             self.parse_create_type()
         } else if self.parse_keyword(Keyword::PROCEDURE) {
             if !or_alter && dialect_of!(self is PostgreSqlDialect | GenericDialect) {
-                if let Some(procedure) =
-                    self.maybe_parse(|parser| parser.parse_postgres_create_procedure(false))?
-                {
-                    return Ok(procedure);
+                match self.try_parse(|parser| parser.parse_postgres_create_procedure(false)) {
+                    Ok(procedure) => return Ok(procedure),
+                    Err(ParserError::RecursionLimitExceeded) => {
+                        return Err(ParserError::RecursionLimitExceeded)
+                    }
+                    // `AS BEGIN ... END` isn't valid PostgreSQL, so when both forms fail, the
+                    // string-body error is the one that points at the mistake.
+                    Err(string_body_error) if dialect_of!(self is PostgreSqlDialect) => {
+                        return self
+                            .parse_create_procedure(or_alter)
+                            .map_err(|_| string_body_error);
+                    }
+                    Err(_) => {}
                 }
             }
             self.parse_create_procedure(or_alter)
