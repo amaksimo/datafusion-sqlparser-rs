@@ -418,6 +418,8 @@ impl Spanned for Statement {
             Statement::AlterViewOperation { .. } => Span::empty(),
             Statement::AlterSequence { .. } => Span::empty(),
             Statement::CreateStatistics { .. } => Span::empty(),
+            Statement::CreatePostgresProcedure { .. } => Span::empty(),
+            Statement::Do { .. } => Span::empty(),
             Statement::AlterStatistics { .. } => Span::empty(),
             Statement::AlterCollation { .. } => Span::empty(),
             Statement::AlterOperator { .. } => Span::empty(),

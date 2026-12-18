@@ -648,6 +648,9 @@ impl<'a> Parser<'a> {
                 Keyword::UPDATE => self.parse_update(next_token),
                 Keyword::ALTER => self.parse_alter(),
                 Keyword::CALL => self.parse_call(),
+                Keyword::DO if dialect_of!(self is PostgreSqlDialect | GenericDialect) => {
+                    self.parse_do()
+                }
                 Keyword::COPY => self.parse_copy(),
                 Keyword::OPEN => {
                     self.prev_token();
@@ -5201,6 +5204,11 @@ impl<'a> Parser<'a> {
             self.parse_create_secret(or_replace, temporary, persistent)
         } else if self.parse_keyword(Keyword::USER) {
             self.parse_create_user(or_replace).map(Into::into)
+        } else if or_replace
+            && dialect_of!(self is PostgreSqlDialect | GenericDialect)
+            && self.parse_keyword(Keyword::PROCEDURE)
+        {
+            self.parse_postgres_create_procedure(true)
         } else if or_replace {
             self.expected_ref(
                 "[EXTERNAL] TABLE or [MATERIALIZED] VIEW or FUNCTION after CREATE OR REPLACE",
@@ -5243,6 +5251,22 @@ impl<'a> Parser<'a> {
         } else if self.parse_keyword(Keyword::TYPE) {
             self.parse_create_type()
         } else if self.parse_keyword(Keyword::PROCEDURE) {
+            if !or_alter && dialect_of!(self is PostgreSqlDialect | GenericDialect) {
+                match self.try_parse(|parser| parser.parse_postgres_create_procedure(false)) {
+                    Ok(procedure) => return Ok(procedure),
+                    Err(ParserError::RecursionLimitExceeded) => {
+                        return Err(ParserError::RecursionLimitExceeded)
+                    }
+                    // `AS BEGIN ... END` isn't valid PostgreSQL, so when both forms fail, the
+                    // string-body error is the one that points at the mistake.
+                    Err(string_body_error) if dialect_of!(self is PostgreSqlDialect) => {
+                        return self
+                            .parse_create_procedure(or_alter)
+                            .map_err(|_| string_body_error);
+                    }
+                    Err(_) => {}
+                }
+            }
             self.parse_create_procedure(or_alter)
         } else if self.parse_keyword(Keyword::CONNECTOR) {
             self.parse_create_connector().map(Into::into)
@@ -5777,21 +5801,7 @@ impl<'a> Parser<'a> {
                     return self.expected_ref("DEFINER or INVOKER", self.peek_token_ref());
                 }
             } else if self.parse_keyword(Keyword::SET) {
-                let name = self.parse_object_name(false)?;
-                let value = if self.parse_keywords(&[Keyword::FROM, Keyword::CURRENT]) {
-                    FunctionSetValue::FromCurrent
-                } else {
-                    if !self.consume_token(&Token::Eq) && !self.parse_keyword(Keyword::TO) {
-                        return self.expected_ref("= or TO", self.peek_token_ref());
-                    }
-                    if self.parse_keyword(Keyword::DEFAULT) {
-                        FunctionSetValue::Default
-                    } else {
-                        let values = self.parse_comma_separated(Parser::parse_expr)?;
-                        FunctionSetValue::Values(values)
-                    }
-                };
-                set_params.push(FunctionDefinitionSetParam { name, value });
+                set_params.push(self.parse_function_set_param()?);
             } else if self.parse_keyword(Keyword::RETURN) {
                 ensure_not_set(&body.function_body, "RETURN")?;
                 body.function_body = Some(CreateFunctionBody::Return(self.parse_expr()?));
@@ -5820,6 +5830,146 @@ impl<'a> Parser<'a> {
             options: None,
             remote_connection: None,
         })
+    }
+
+    /// Parse the clause after `SET` in a function or procedure definition.
+    fn parse_function_set_param(&mut self) -> Result<FunctionDefinitionSetParam, ParserError> {
+        let name = self.parse_object_name(false)?;
+        let value = if self.parse_keywords(&[Keyword::FROM, Keyword::CURRENT]) {
+            FunctionSetValue::FromCurrent
+        } else {
+            if !self.consume_token(&Token::Eq) && !self.parse_keyword(Keyword::TO) {
+                return self.expected_ref("= or TO", self.peek_token_ref());
+            }
+            if self.parse_keyword(Keyword::DEFAULT) {
+                FunctionSetValue::Default
+            } else {
+                let values = self.parse_comma_separated(Parser::parse_expr)?;
+                FunctionSetValue::Values(values)
+            }
+        };
+        Ok(FunctionDefinitionSetParam { name, value })
+    }
+
+    /// Parse a quoted routine body: a dollar-quoted, single-quoted, or escape string.
+    fn parse_routine_string_literal(&mut self) -> Result<Expr, ParserError> {
+        let next_token = self.next_token();
+        let span = next_token.span;
+        let value = match next_token.token {
+            Token::DollarQuotedString(s) => Value::DollarQuotedString(s),
+            Token::SingleQuotedString(s) => Value::SingleQuotedString(s),
+            Token::EscapedStringLiteral(s) => Value::EscapedStringLiteral(s),
+            _ => return self.expected("a string literal", next_token),
+        };
+        Ok(Expr::Value(value.with_span(span)))
+    }
+
+    /// Parse `CREATE [ OR REPLACE ] PROCEDURE` for [PostgreSQL], after `PROCEDURE`.
+    ///
+    /// Only the string-body form is parsed here. A `BEGIN ... END` body is left to
+    /// [`Self::parse_create_procedure`].
+    ///
+    /// [PostgreSQL]: https://www.postgresql.org/docs/current/sql-createprocedure.html
+    fn parse_postgres_create_procedure(
+        &mut self,
+        or_replace: bool,
+    ) -> Result<Statement, ParserError> {
+        let name = self.parse_object_name(false)?;
+
+        self.expect_token(&Token::LParen)?;
+        let args = if Token::RParen != self.peek_token_ref().token {
+            self.parse_comma_separated(Parser::parse_function_arg)?
+        } else {
+            vec![]
+        };
+        self.expect_token(&Token::RParen)?;
+
+        let mut language = None;
+        let mut security = None;
+        let mut set_params = Vec::new();
+        let mut body = None;
+        loop {
+            if self.parse_keyword(Keyword::AS) {
+                if body.is_some() {
+                    return parser_err!(
+                        "AS specified more than once",
+                        self.peek_token_ref().span.start
+                    );
+                }
+                let code = self.parse_routine_string_literal()?;
+                let link_symbol = if self.consume_token(&Token::Comma) {
+                    Some(self.parse_routine_string_literal()?)
+                } else {
+                    None
+                };
+                body = Some((code, link_symbol));
+            } else if self.parse_keyword(Keyword::LANGUAGE) {
+                if language.is_some() {
+                    return parser_err!(
+                        "LANGUAGE specified more than once",
+                        self.peek_token_ref().span.start
+                    );
+                }
+                language = Some(self.parse_identifier()?);
+            } else if self.parse_keyword(Keyword::SECURITY) {
+                if security.is_some() {
+                    return parser_err!(
+                        "SECURITY { DEFINER | INVOKER } specified more than once",
+                        self.peek_token_ref().span.start
+                    );
+                }
+                security = Some(if self.parse_keyword(Keyword::DEFINER) {
+                    FunctionSecurity::Definer
+                } else if self.parse_keyword(Keyword::INVOKER) {
+                    FunctionSecurity::Invoker
+                } else {
+                    return self.expected_ref("DEFINER or INVOKER", self.peek_token_ref());
+                });
+            } else if self.parse_keyword(Keyword::SET) {
+                set_params.push(self.parse_function_set_param()?);
+            } else {
+                break;
+            }
+        }
+
+        let Some((body, link_symbol)) = body else {
+            return self.expected_ref("AS", self.peek_token_ref());
+        };
+
+        Ok(Statement::CreatePostgresProcedure(
+            CreatePostgresProcedure {
+                or_replace,
+                name,
+                args,
+                language,
+                security,
+                set_params,
+                body,
+                link_symbol,
+            },
+        ))
+    }
+
+    /// Parse `DO [ LANGUAGE lang_name ] code` for [PostgreSQL], after `DO`.
+    ///
+    /// [PostgreSQL]: https://www.postgresql.org/docs/current/sql-do.html
+    pub fn parse_do(&mut self) -> Result<Statement, ParserError> {
+        let mut language = if self.parse_keyword(Keyword::LANGUAGE) {
+            Some(self.parse_identifier()?)
+        } else {
+            None
+        };
+        let code = self.parse_routine_string_literal()?;
+        let mut language_after_code = false;
+        if language.is_none() && self.parse_keyword(Keyword::LANGUAGE) {
+            language = Some(self.parse_identifier()?);
+            language_after_code = true;
+        }
+        Ok(Statement::Do(DoBlock {
+            language,
+            language_after_code,
+            code,
+        }))
     }
 
     /// Parse `CREATE FUNCTION` for [Hive]
